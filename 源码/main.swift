@@ -299,22 +299,46 @@ struct ClockDialPicker: View {
                         .frame(width: 9, height: 9)
                         .position(x: cx + cos(angle((Int(otherEnd.prefix(2)) ?? 0) * 60 + (Int(otherEnd.suffix(2)) ?? 0))) * ringR,
                                   y: cy + sin(angle((Int(otherEnd.prefix(2)) ?? 0) * 60 + (Int(otherEnd.suffix(2)) ?? 0))) * ringR)
-                    // 指针
+                    // 指针：剑形渐细针 + 配重尾 + 发光针尖
+                    let ha = angle(totalMinutes)
+                    let dir = CGPoint(x: cos(ha), y: sin(ha))
+                    let perp = CGPoint(x: -sin(ha), y: cos(ha))
+                    let tipLen = ringR - 22
+                    let tip = CGPoint(x: cx + dir.x * tipLen, y: cy + dir.y * tipLen)
+                    let tail = CGPoint(x: cx - dir.x * 24, y: cy - dir.y * 24)
+                    let midL = CGPoint(x: cx + dir.x * tipLen * 0.45 + perp.x * 2.8, y: cy + dir.y * tipLen * 0.45 + perp.y * 2.8)
+                    let midR = CGPoint(x: cx + dir.x * tipLen * 0.45 - perp.x * 2.8, y: cy + dir.y * tipLen * 0.45 - perp.y * 2.8)
+                    let baseL = CGPoint(x: cx + perp.x * 3.6, y: cy + perp.y * 3.6)
+                    let baseR = CGPoint(x: cx - perp.x * 3.6, y: cy - perp.y * 3.6)
+                    let tailL = CGPoint(x: tail.x + perp.x * 2.6, y: tail.y + perp.y * 2.6)
+                    let tailR = CGPoint(x: tail.x - perp.x * 2.6, y: tail.y - perp.y * 2.6)
+                    let tailCtl = CGPoint(x: tail.x - dir.x * 5, y: tail.y - dir.y * 5)
                     Path { p in
-                        p.move(to: CGPoint(x: cx - cos(angle(totalMinutes)) * 14, y: cy - sin(angle(totalMinutes)) * 14))
-                        p.addLine(to: CGPoint(x: cx + cos(angle(totalMinutes)) * (ringR - 24), y: cy + sin(angle(totalMinutes)) * (ringR - 24)))
+                        p.move(to: tip)
+                        p.addQuadCurve(to: baseL, control: midL)
+                        p.addLine(to: tailL)
+                        p.addQuadCurve(to: tailR, control: tailCtl)
+                        p.addLine(to: baseR)
+                        p.addQuadCurve(to: tip, control: midR)
+                        p.closeSubpath()
                     }
-                    .stroke(
-                        LinearGradient(colors: [.accentColor.opacity(0.5), .accentColor], startPoint: .center, endPoint: .top),
-                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
-                    )
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 11, height: 11)
-                        .shadow(color: .accentColor.opacity(0.9), radius: 5)
-                        .position(x: cx + cos(angle(totalMinutes)) * (ringR - 24), y: cy + sin(angle(totalMinutes)) * (ringR - 24))
-                    Circle().fill(Color.white).frame(width: 4, height: 4).position(x: cx, y: cy)
-                    Circle().stroke(Color.primary.opacity(0.4), lineWidth: 1.5).frame(width: 10, height: 10).position(x: cx, y: cy)
+                    .fill(LinearGradient(
+                        colors: [Color(red: 0.55, green: 0.80, blue: 1.0), Color.accentColor, Color.accentColor.opacity(0.55)],
+                        startPoint: UnitPoint(x: 0.5 + dir.x * 0.5, y: 0.5 + dir.y * 0.5),
+                        endPoint: UnitPoint(x: 0.5 - dir.x * 0.5, y: 0.5 - dir.y * 0.5)))
+                    .shadow(color: Color.accentColor.opacity(0.55), radius: 6)
+                    // 发光针尖
+                    Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+                        .shadow(color: .accentColor.opacity(0.9), radius: 6)
+                        .position(x: tip.x, y: tip.y)
+                    Circle().fill(Color.white.opacity(0.95)).frame(width: 3, height: 3)
+                        .position(x: tip.x, y: tip.y)
+                    // 中心轴帽
+                    Circle().fill(Color(red: 0.10, green: 0.10, blue: 0.12)).frame(width: 14, height: 14)
+                        .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                        .position(x: cx, y: cy)
+                    Circle().fill(Color.accentColor).frame(width: 6, height: 6).position(x: cx, y: cy)
+                    Circle().fill(Color.white.opacity(0.9)).frame(width: 2, height: 2).position(x: cx, y: cy)
                 }
                 .contentShape(Circle())
                 .gesture(
