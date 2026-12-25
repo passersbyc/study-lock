@@ -1,0 +1,122 @@
+#!/bin/zsh
+# 学习锁守护进程：读取用户配置，按时段禁用/放行目标账户认证
+# 由 launchd 每 5 秒以 root 运行；--check 参数可免 root 查看状态
+# 时段格式：start-end:days:on  （days 为 1-7 数字串，1=周一；空=每天；on=0 停用该条）
+# 兼容旧格式 start-end（视为每天、启用）；起止相同表示全天
+set -u
+export LC_ALL=C
+
+CONFIG="/Users/Shared/StudyLock/config"
+STATE="/var/db/com.studylock.gate.disabled"
+LOG_TAG="studylock"
+
+cfg() { /usr/bin/awk -F= -v k="$1" '$1==k{print $2; exit}' "$CONFIG" 2>/dev/null }
+
+enabled="$(cfg enabled)"
+target="$(cfg target)"
+windows="$(cfg windows)"
+force_logout="$(cfg force_logout)"
+pause_until="$(cfg pause_until)"
+
+now="$(/bin/date '+%H%M')"
+now_epoch="$(/bin/date '+%s')"
+dow="$(/bin/date '+%u')"   # 1=周一 ... 7=周日
+
+paused=false
+if [[ "$pause_until" == <-> && "$now_epoch" -lt "$pause_until" ]]; then
+  paused=true
+fi
+
+# 判断当前是否处于管控时段
+blocked=false
+if [[ "$enabled" == "true" ]] && ! $paused; then
+  for w in ${(s:,:)windows}; do
+    parts=("${(@s/:/)w}")
+    t="${parts[1]}"
+    days="${parts[2]:-}"
+    on="${parts[3]:-1}"
+    [[ "$on" == "1" ]] || continue
+    if [[ -n "$days" && "$days" != *"$dow"* ]]; then continue; fi
+    s="${t%%-*}"; e="${t##*-}"
+    [[ "$s" == [0-9][0-9][0-9][0-9] && "$e" == [0-9][0-9][0-9][0-9] ]] || continue
+    if [[ "$s" == "$e" ]]; then
+      blocked=true
+    elif [[ "$s" < "$e" ]]; then
+      if [[ ! "$now" < "$s" && "$now" < "$e" ]]; then blocked=true; fi
+    else
+      if [[ ! "$now" < "$s" || "$now" < "$e" ]]; then blocked=true; fi
+    fi
+  done
+fi
+
+# 校验目标账户名，防止配置文件被注入任意参数
+valid_target=false
+if [[ "$target" == [a-zA-Z_]* && "$target" != *[^a-zA-Z0-9_-]* ]] && /usr/bin/id -u "$target" >/dev/null 2>&1; then
+  valid_target=true
+fi
+
+if [[ "${1:-}" == "--check" ]]; then
+  echo "enabled=$enabled"
+  echo "target=$target"
+  echo "windows=$windows"
+  echo "force_logout=$force_logout"
+  echo "pause_until=$pause_until"
+  echo "current_time=$now"
+  echo "weekday=$dow"
+  echo "paused=$paused"
+  echo "blocked_now=$blocked"
+  echo "state_file=$([[ -f $STATE ]] && echo present || echo absent)"
+  if $valid_target; then /usr/bin/pwpolicy -u "$target" authentication-allowed 2>&1; fi
+  exit 0
+fi
+
+if [[ "$(/usr/bin/id -u)" -ne 0 ]]; then
+  echo "must run as root" >&2
+  exit 1
+fi
+
+$valid_target || exit 0
+
+auth="$(/usr/bin/pwpolicy -u "$target" authentication-allowed 2>&1)"
+
+if [[ "$blocked" == "true" ]]; then
+  # 若切换过目标账户，先放行旧账户
+  if [[ -f "$STATE" ]]; then
+    old="$(/bin/cat "$STATE" 2>/dev/null)"
+    if [[ -n "$old" && "$old" != "$target" && "$old" == [a-zA-Z_]* ]] && /usr/bin/id -u "$old" >/dev/null 2>&1; then
+      /usr/bin/pwpolicy -u "$old" enableuser >/dev/null 2>&1
+      /usr/bin/logger -t "$LOG_TAG" "enabled old target $old (target switched)"
+    fi
+  fi
+  if [[ "$auth" == *"allows user"* ]]; then
+    /usr/bin/pwpolicy -u "$target" disableuser >/dev/null 2>&1
+    /bin/echo "$target" > "$STATE"
+    /bin/chmod 600 "$STATE"
+    /usr/bin/logger -t "$LOG_TAG" "disabled $target (blocked window)"
+  fi
+  # 目标账户正在前台使用时，熄屏锁定（唤醒需要密码，而认证已被禁用）
+  if [[ "$(/usr/bin/stat -f '%Su' /dev/console)" == "$target" ]]; then
+    /usr/bin/pmset displaysleepnow
+  fi
+  # 可选：强制注销其残留会话
+  if [[ "$force_logout" == "true" ]]; then
+    tuid="$(/usr/bin/id -u "$target")"
+    if /bin/launchctl print "gui/$tuid" >/dev/null 2>&1; then
+      /bin/launchctl bootout "gui/$tuid" 2>/dev/null || true
+      /bin/launchctl bootout "user/$tuid" 2>/dev/null || true
+      /usr/bin/logger -t "$LOG_TAG" "logged out sessions of $target"
+    fi
+  fi
+else
+  # 放行时段/临时放行：只恢复由本服务禁用的账户
+  if [[ -f "$STATE" ]]; then
+    old="$(/bin/cat "$STATE" 2>/dev/null)"
+    [[ -n "$old" ]] || old="$target"
+    if [[ "$old" == [a-zA-Z_]* ]] && /usr/bin/id -u "$old" >/dev/null 2>&1; then
+      /usr/bin/pwpolicy -u "$old" enableuser >/dev/null 2>&1
+      /usr/bin/logger -t "$LOG_TAG" "enabled $old (allowed window)"
+    fi
+    /bin/rm -f "$STATE"
+  fi
+fi
+exit 0
